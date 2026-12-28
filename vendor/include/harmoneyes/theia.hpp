@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -32,7 +33,7 @@ namespace harmoneyes::theia {
 
 /// Version of these headers. version() is the native library you are
 /// running; include both when reporting a problem.
-inline constexpr std::string_view kVersion = "2.3.0";
+inline constexpr std::string_view kVersion = "2.4.0";
 
 /// Version of the native Theia library.
 [[nodiscard]] std::string version();
@@ -123,6 +124,7 @@ struct CogLoadResult {
     float        prob_low     = 0.0F;  ///< the model's probability of low load, 0..1
     double       level_duration_sec = 0.0;  ///< how long this level has held; 0 on its first prediction
     std::string  level_label;          ///< level's name, from the SDK: "Low", "Moderate" or "High"
+    bool         user_present = true;   ///< false on the empty result for a window not scored: the user was absent for at least half of it
 };
 
 /// A fatigue prediction.
@@ -135,6 +137,7 @@ struct FatigueResult {
     std::optional<int>          ttt_minutes;  ///< estimated minutes until it gets there
     double                      level_duration_sec = 0.0;  ///< how long this level has held; 0 on its first prediction
     std::string                 level_label;  ///< level's name, from the SDK: "Alert", "Somewhat Fatigued" or "Fatigued"
+    bool                         user_present = true;   ///< false on the empty result for a window not scored: the user was absent for at least half of it
 };
 
 /// An attentional-style classification.
@@ -145,6 +148,8 @@ struct AttentionResult {
     int            total_observations = 0;
     double         level_duration_sec = 0.0;  ///< how long this level has held; 0 on its first classification
     std::string    level_label;               ///< level's name, from the SDK
+    std::int64_t   timestamp_ns = 0;          ///< nanoseconds of the last gaze sample of the window that produced it; set on the empty result too
+    bool           user_present = true;   ///< false on the empty result for a window not scored: the user was absent for at least half of it
 };
 
 /// Eye strain: a 0-100 score that rises with time at the screen (100 after
@@ -292,26 +297,31 @@ struct CogLoadModelSettings {
     float high_confidence_threshold = 0.70F;
 };
 
+/// Where personalising the cognitive-load model stands.
+struct RefinementInfo {
+    bool        is_refined                = false;
+    int         refinement_count          = 0;
+    int         total_training_samples    = 0;
+    std::string base_model;
+    float       low_confidence_threshold  = 0.0F;
+    float       high_confidence_threshold = 0.0F;
+    int         consensus_window_size     = 0;
+    float       consensus_threshold       = 0.0F;
+};
+
 // -- Alerts ---------------------------------------------------------------
 
-/// One alert that fired.
-struct AlertEvent {
-    std::string  firing_id;
-    std::string  rule_id;
-    std::string  rule_name;
-    std::string  input;                    ///< which signal the rule watches
-    int          level               = 0;
-    int          previous_level      = 0;
-    std::string  trigger;                  ///< what caused the firing
-    int          sustained_sec       = 0;
-    int          level_share_percent = 0;
-    std::string  message;
-    std::int64_t timestamp_ns        = 0;
-    std::int64_t fired_at_unix_ms    = 0;
+/// What a fired rule asks of this app: the rule's intervention id and the full
+/// prompt its author wrote. A rule tied to an app fires only when this SDK's
+/// environment_id equals that app's environment.
+struct InterventionEvent {
+    std::string  intervention_id;
+    std::string  prompt;                   ///< what the app should do
+    bool         is_test = false;          ///< "Run test" in the dashboard; no rule fired
 };
 
 /// A rule currently being evaluated.
-struct AlertRuleInfo {
+struct RuleInfo {
     std::string  id;
     std::string  name;
     std::string  summary;
@@ -330,7 +340,7 @@ struct AlertRuleInfo {
 };
 
 /// Where the rules came from and how synchronisation stands.
-struct AlertRulesStatus {
+struct RulesStatus {
     std::string  source;
     int          rule_count                 = 0;
     int          skipped_rule_count         = 0;
@@ -346,13 +356,10 @@ struct AlertRulesStatus {
     std::int64_t last_sync_attempt_unix_ms  = 0;
     std::int64_t last_sync_success_unix_ms  = 0;
     std::string  sync_error;
-    int          pending_firings            = 0;
-    std::int64_t last_firing_upload_unix_ms = 0;
-    std::string  firing_upload_error;
 };
 
-/// Called once per fired alert, on the SDK's thread rather than yours.
-using AlertCallback = std::function<void(const AlertEvent&)>;
+/// Receives intervention events (subscribe_intervention_events), on the SDK's thread rather than yours.
+using InterventionCallback = std::function<void(const InterventionEvent&)>;
 
 // -- Devices and gaze sources ---------------------------------------------
 
@@ -564,6 +571,32 @@ struct Options {
     std::string lease_token;
     std::string lease_expected_device_id;  ///< optional: require the lease to name this device
     std::string lease_expected_tenant_id;  ///< optional: require the lease to name this tenant
+    /// The environment this app runs in (your app's id in the HarmonEyes
+    /// dashboard). A rule tied to an app fires only when this equals that
+    /// app's id. Empty = none: only rules tied to no app fire.
+    std::string environment_id;
+    /// Who this SDK runs for: the user id rules are fetched for (set_subject).
+    std::string subject;
+    /// Group ids (uuids) sent with the subject, for HarmonEyes to place an SDK
+    /// whose subject is not one of your users (set_default_group_ids). Empty =
+    /// none.
+    std::vector<std::string> default_group_ids;
+    /// HarmonEyes' device API without a lease, for a server-side host with a
+    /// credential of its own: the url, the headers sent on every request, and
+    /// the tenant they assert (set_device_api). Empty url = the lease, if any.
+    std::string device_api_url;
+    std::map<std::string, std::string> device_api_headers;
+    std::string device_api_tenant_id;
+    /// The link to theia-server: rule sync, rule-triggered events and the
+    /// intervention stream. false (the default) = nothing goes to or comes
+    /// from theia-server.
+    bool enable_theia_server_sync = false;
+    /// Seconds between batches of session app events (predictions,
+    /// transitions); rule-triggered and session-ended go at once. 0 = 10.
+    int theia_server_sync_interval_seconds = 10;
+    /// Bytes of unsent app events kept on disk; beyond it the oldest are
+    /// dropped, a tenth at a time. 0 = 20 MiB.
+    std::uint64_t theia_server_sync_spool_max_bytes = 20ull * 1024 * 1024;
 
     /// Where this machine keeps its lease. The SDK starts from it (or from
     /// lease_token, whichever is newer) and replaces it, readable by you
@@ -617,6 +650,12 @@ struct Options {
     /// Eye strain (Device::Screen and Device::Stasis), from inside
     /// add_gaze_samples() each time it scores a second: about once a second.
     std::function<void(const EyeStrainResult&)> on_eye_strain;
+
+    /// IANA time zone (e.g. "America/New_York") the fatigue model reads time
+    /// of day in. Empty = this machine's. See also set_session_timezone().
+    std::string session_timezone;
+    /// Start from this refined cognitive-load model (see save_refined_model()).
+    std::string refined_model_id;
 };
 
 /// Settings for one TheiaSDK::subscribe_* subscription. Left empty, every
@@ -788,6 +827,32 @@ public:
     /// The next frame, or nothing if none is ready yet.
     [[nodiscard]] std::optional<VideoFrame> get_video_frame() const;
 
+    // -- Eye video, for trackers that provide it --
+
+    void start_eye_video();
+    void stop_eye_video();
+    [[nodiscard]] bool is_eye_video_streaming() const;
+    [[nodiscard]] std::optional<VideoFrame> get_eye_video_frame() const;
+
+    // -- Tobii Pro Glasses 3 (Device::Headset reading the glasses itself) --
+
+    /// Where the glasses are. Call before start_realtime_data().
+    void set_tobii_g3_connection(const std::string& ip, int port = 80, int rtsp_port = 8554);
+    /// Ask the glasses for this gaze rate (50 or 100 Hz). False if refused.
+    bool set_tobii_g3_gaze_frequency(int hz);
+    /// Run the glasses' calibration. False if it failed.
+    bool calibrate_tobii_g3();
+
+    // -- State --
+
+    /// Analysis windows processed this session.
+    [[nodiscard]] int batch_count() const;
+    /// Seconds of gaze time analysed this session.
+    [[nodiscard]] int analysis_timestamp() const;
+    /// The name of the device profile in use, to check that Options::device
+    /// took effect.
+    [[nodiscard]] std::string device_name() const;
+
     // -- Tuning --
 
     /// How long a session must run before get_mental_readiness() reports.
@@ -796,6 +861,17 @@ public:
     /// Shift the clock the fatigue model reads time of day from, for example
     /// when replaying a recording captured at a different hour.
     void set_fatigue_time_offset_seconds(double seconds);
+
+    /// The IANA time zone the fatigue model reads time of day in; "" for
+    /// this machine's.
+    void set_session_timezone(const std::string& timezone);
+
+    /// The fatigue model's state for this person, as JSON, to keep between
+    /// runs; empty without the fatigue model.
+    [[nodiscard]] std::string get_fatigue_state() const;
+    /// Restore a state from get_fatigue_state(); "" starts afresh. False if
+    /// it was not taken.
+    bool set_fatigue_state(const std::string& state_json);
 
     /// Cognitive-load smoothing and confidence thresholds.
     void set_cog_load_model_settings(const CogLoadModelSettings& settings);
@@ -846,6 +922,10 @@ public:
     std::uint64_t subscribe_mental_readiness_transition(
         std::vector<std::function<void(const MentalReadinessTransitionEvent&)>> callbacks,
         const SubscriptionOptions& options = {});
+    /// Each time a rule with an intervention fires. Filter fields: intervention_id, prompt.
+    std::uint64_t subscribe_intervention_events(
+        std::vector<std::function<void(const InterventionEvent&)>> callbacks,
+        const SubscriptionOptions& options = {});
 
     /// Remove a subscription. False for an id that is unknown or already
     /// removed. Returns once any call of its callbacks already under way has
@@ -871,25 +951,39 @@ public:
     void load_refined_model(const std::string& path);
     void reset_to_base_model();
 
+    /// How fast and how far back refining learns.
+    void set_refine_settings(float growth_rate, double lookback_seconds, float refine_eta);
+    [[nodiscard]] RefinementInfo get_refinement_info() const;
+
     /// Which models are loaded, and at what version.
     [[nodiscard]] std::vector<ModelInfo> get_model_info() const;
 
-    // -- Alerts --
+    // -- Rules (synced from HarmonEyes; read-only here) --
 
-    void set_alert_rules(const std::string& rules_json);
-
-    /// Called once per fired alert, on the SDK's thread.
-    void set_alert_callback(AlertCallback callback);
-    [[nodiscard]] std::vector<AlertRuleInfo> list_alert_rules() const;
-    [[nodiscard]] AlertRulesStatus alert_rules_status() const;
-    void set_alert_subject(const std::string& subject);
-
-    /// Keep alert rules in sync with your HarmonEyes dashboard. An empty
-    /// `api_base_url` uses the default.
-    void enable_alert_sync(const std::string& api_base_url = {}, int interval_seconds = 60,
-                           bool report_firings = true);
-    void disable_alert_sync();
-    void refresh_alert_rules();
+    /// The rules this SDK is evaluating. Interventions of fired rules arrive
+    /// through subscribe_intervention_events.
+    [[nodiscard]] std::vector<RuleInfo> list_rules() const;
+    [[nodiscard]] RulesStatus rules_status() const;
+    /// The rules as a JSON array: per rule id, name, input, levels,
+    /// level_labels, levels_label, on_increase, on_decrease, and, when the
+    /// rule has them, environment_id and intervention {intervention_id, prompt}.
+    [[nodiscard]] std::string rules_json() const;
+    /// Who this SDK runs for; (re)connects the link to HarmonEyes.
+    void set_subject(const std::string& subject);
+    /// The group ids (uuids) sent with the subject; fetches rules again.
+    void set_default_group_ids(const std::vector<std::string>& group_ids);
+    /// Only between sessions; throws while a session is running.
+    void set_environment_id(const std::string& environment_id);
+    [[nodiscard]] std::string environment_id() const;
+    /// Reach HarmonEyes' device API at `url` with `headers` on every request,
+    /// as `tenant_id`, instead of a lease; reconnects. Empty url goes back to
+    /// the lease. Throws std::invalid_argument for a header with a line break
+    /// or a name with a colon.
+    void set_device_api(const std::string& url, const std::map<std::string, std::string>& headers,
+                        const std::string& tenant_id);
+    /// Close the link to HarmonEyes (the subject shows offline) until the next
+    /// set_subject, set_device_api or set_lease_token. Repeating it does nothing.
+    void stop_device_link();
 
     // -- Lease --
 
@@ -903,6 +997,14 @@ public:
     void renew_lease();
 
     [[nodiscard]] LeaseInfo lease_info() const;
+
+    /// The lease the SDK holds now, as a token; empty without one.
+    [[nodiscard]] std::string lease_token() const;
+
+    /// The Tobii Nexus license for `platform`: "ios", "android" or "web".
+    /// Throws std::invalid_argument for an unknown platform name, Error when
+    /// the license can't be had.
+    [[nodiscard]] std::string get_tobii_license(const std::string& platform) const;
 
 private:
     struct State;

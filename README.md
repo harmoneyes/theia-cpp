@@ -18,13 +18,13 @@ Clone a release. Each release is a tag; `main` moves between them.
 
 ```bash
 git lfs install            # once per machine; the binaries are stored with Git LFS
-git clone --branch v2.3.0 https://github.com/harmoneyes/theia-cpp.git
+git clone --branch v2.4.0 https://github.com/harmoneyes/theia-cpp.git
 ```
 
 There is nothing to build or install. Point CMake at the clone:
 
 ```cmake
-find_package(HarmonEyesNative 2.3 REQUIRED PATHS /path/to/theia-cpp)
+find_package(HarmonEyesNative 2.4 REQUIRED PATHS /path/to/theia-cpp)
 
 add_executable(my_app main.cpp)
 target_link_libraries(my_app PRIVATE HarmonEyesNative::theia)
@@ -431,7 +431,7 @@ v2.3 adds eye strain: `get_eye_strain()` and `Options::on_eye_strain` (see
 2. **Rebuild your application against it.** Don't replace `libtheia` on its
    own: the options the headers hand the library grew in v2.3, so an
    application built against v2.2's headers must not run with v2.3's library.
-   `find_package(HarmonEyesNative 2.2 ...)` already accepts v2.3; write `2.3`
+   `find_package(HarmonEyesNative 2.4 ...)` already accepts v2.3; write `2.3`
    to require eye strain.
 3. **Read eye strain** where you read the other results:
 

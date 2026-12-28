@@ -13,66 +13,14 @@ extern "C" {
 typedef struct theia_sdk_t theia_sdk_t;
 
 typedef struct {
-    const char* firing_id;
-    const char* rule_id;
-    const char* rule_name;
-    const char* input;
-    int level;
-    int previous_level;
-    const char* trigger;
-    int sustained_sec;
-    int level_share_percent;
-    const char* message;
-    int64_t timestamp_ns;
-    int64_t fired_at_unix_ms;
-} alert_event_t;
-
-typedef struct {
-    const char* id;
-    const char* name;
-    const char* summary;
-    const char* input;
-    const char* input_name;
-    const char* levels;
-    int on_increase;
-    int on_decrease;
-    int min_duration_sec;
-    int level_share_percent;
-    int level_share_window_sec;
-    int cooldown_sec;
-    int readiness_window_sec;
-    const char* source;
-    int64_t last_fired_at_unix_ms;
-} alert_rule_info_t;
-
-typedef struct {
-    const char* source;
-    int rule_count;
-    int skipped_rule_count;
-    const char* skipped_detail;
-    const char* etag;
-    const char* generated_at;
-    const char* tenant_id;
-    const char* subject;
-    int64_t loaded_at_unix_ms;
-    const char* last_error;
-    const char* sync_state;
-    const char* sync_url;
-    int64_t last_sync_attempt_unix_ms;
-    int64_t last_sync_success_unix_ms;
-    const char* sync_error;
-    int pending_firings;
-    int64_t last_firing_upload_unix_ms;
-    const char* firing_upload_error;
-} alert_rules_status_t;
-
-typedef struct {
     int level;
     const char* label;
     double composite_score;
     int total_observations;
     double level_duration_sec;
     const char* level_label;
+    int64_t timestamp_ns;
+    int user_present;
 } attention_result_t;
 
 typedef struct {
@@ -95,6 +43,7 @@ typedef struct {
     const char* model_label;
     double level_duration_sec;
     const char* level_label;
+    int user_present;
 } cog_load_result_t;
 
 typedef struct {
@@ -138,6 +87,7 @@ typedef struct {
     int ttt_minutes;
     double level_duration_sec;
     const char* level_label;
+    int user_present;
 } fatigue_result_t;
 
 typedef struct {
@@ -233,6 +183,12 @@ typedef struct {
 } ground_truth_point_t;
 
 typedef struct {
+    const char* intervention_id;
+    const char* prompt;
+    int is_test;
+} intervention_event_t;
+
+typedef struct {
     int has_lease;
     const char* device_id;
     const char* tenant_id;
@@ -289,6 +245,53 @@ typedef struct {
 } model_info_t;
 
 typedef struct {
+    int is_refined;
+    int refinement_count;
+    int total_training_samples;
+    const char* base_model;
+    float low_confidence_threshold;
+    float high_confidence_threshold;
+    int consensus_window_size;
+    float consensus_threshold;
+} refinement_info_t;
+
+typedef struct {
+    const char* id;
+    const char* name;
+    const char* summary;
+    const char* input;
+    const char* input_name;
+    const char* levels;
+    int on_increase;
+    int on_decrease;
+    int min_duration_sec;
+    int level_share_percent;
+    int level_share_window_sec;
+    int cooldown_sec;
+    int readiness_window_sec;
+    const char* source;
+    int64_t last_fired_at_unix_ms;
+} rule_info_t;
+
+typedef struct {
+    const char* source;
+    int rule_count;
+    int skipped_rule_count;
+    const char* skipped_detail;
+    const char* etag;
+    const char* generated_at;
+    const char* tenant_id;
+    const char* subject;
+    int64_t loaded_at_unix_ms;
+    const char* last_error;
+    const char* sync_state;
+    const char* sync_url;
+    int64_t last_sync_attempt_unix_ms;
+    int64_t last_sync_success_unix_ms;
+    const char* sync_error;
+} rules_status_t;
+
+typedef struct {
     const char* filter;
     const char* webhook_url;
     const char* webhook_headers;
@@ -331,7 +334,7 @@ typedef enum theia_error_code_t {
 typedef void (*theia_log_callback_t)(const char* message, void* user_data);
 typedef void (*theia_cog_load_callback_t)(cog_load_result_t result, void* user_data);
 typedef void (*theia_fatigue_callback_t)(fatigue_result_t result, void* user_data);
-typedef void (*theia_alert_callback_t)(alert_event_t event, void* user_data);
+typedef void (*theia_intervention_callback_t)(intervention_event_t event, void* user_data);
 typedef void (*theia_lease_renewed_callback_t)(const char* lease_token, void* user_data);
 typedef void (*theia_attention_ace_callback_t)(attention_result_t result, void* user_data);
 typedef void (*theia_mental_readiness_ace_callback_t)(mental_readiness_ace_result_t result, void* user_data);
@@ -388,18 +391,18 @@ typedef struct {
     const void* reserved_21;
     const char* model_cache_dir;
     const void* reserved_22;
-    const void* reserved_23;
+    const char* refined_model_id;
     const char* lease_token;
     const char* lease_expected_device_id;
     const char* lease_expected_tenant_id;
     const char* rpc_config_path;
-    void (*reserved_24)(void);
-    void* reserved_25;
-    void (*reserved_26)(void);
-    void* reserved_27;
-    void (*reserved_28)(void);
-    void* reserved_29;
-    const void* reserved_30;
+    void (*reserved_23)(void);
+    void* reserved_24;
+    void (*reserved_25)(void);
+    void* reserved_26;
+    void (*reserved_27)(void);
+    void* reserved_28;
+    const void* reserved_29;
     const char* lease_file;
     const char* lease_api_key_id;
     const char* lease_api_key_secret;
@@ -409,9 +412,19 @@ typedef struct {
     theia_lease_renewed_callback_t lease_renewed_callback;
     void* lease_renewed_callback_user_data;
     int disable_rpc_server;
-    const void* reserved_31;
+    const char* session_timezone;
     theia_eye_strain_callback_t eye_strain_callback;
     void* eye_strain_callback_user_data;
+    const char* environment_id;
+    const char* subject;
+    int enable_theia_server_sync;
+    int theia_server_sync_interval_seconds;
+    uint64_t theia_server_sync_spool_max_bytes;
+    void (*reserved_30)(void);
+    void* reserved_31;
+    int reserved_32;
+    int reserved_33;
+    const char* default_group_ids;
 } options_t;
 
 typedef struct {
@@ -454,6 +467,11 @@ typedef struct {
     void* user_data;
 } theia_mental_readiness_transition_ace_handler_t;
 
+typedef struct {
+    theia_intervention_callback_t callback;
+    void* user_data;
+} theia_intervention_handler_t;
+
 theia_error_code_t theia_get_last_error_code(void);
 const char* theia_get_last_error_message(void);
 theia_sdk_t* theia_sdk_create(options_t options);
@@ -469,6 +487,19 @@ int theia_sdk_has_connection_timeout(const theia_sdk_t* sdk);
 int theia_sdk_get_cog_load_ace(const theia_sdk_t* sdk, cog_load_result_t* out);
 int theia_sdk_get_fatigue(const theia_sdk_t* sdk, fatigue_result_t* out);
 int theia_sdk_get_eye_strain(const theia_sdk_t* sdk, eye_strain_result_t* out);
+const char* theia_sdk_get_fatigue_state(const theia_sdk_t* sdk);
+int theia_sdk_set_fatigue_state(theia_sdk_t* sdk, const char* state_json);
+refinement_info_t theia_sdk_get_refinement_info(const theia_sdk_t* sdk);
+int theia_sdk_set_refine_settings(theia_sdk_t* sdk, float growth_rate, double lookback_seconds, float refine_eta);
+int theia_sdk_batch_count(const theia_sdk_t* sdk);
+int theia_sdk_analysis_timestamp(const theia_sdk_t* sdk);
+int theia_sdk_set_tobii_g3_connection(theia_sdk_t* sdk, const char* ip, int port, int rtsp_port);
+int theia_sdk_set_tobii_g3_gaze_frequency(theia_sdk_t* sdk, int hz);
+int theia_sdk_calibrate_tobii_g3(theia_sdk_t* sdk);
+int theia_sdk_start_eye_video(theia_sdk_t* sdk);
+int theia_sdk_stop_eye_video(theia_sdk_t* sdk);
+int theia_sdk_is_eye_video_streaming(const theia_sdk_t* sdk);
+int theia_sdk_get_eye_video_frame(const theia_sdk_t* sdk, video_frame_t* out);
 int theia_sdk_get_attention_ace(const theia_sdk_t* sdk, attention_result_t* out);
 int theia_sdk_get_mental_readiness_ace(const theia_sdk_t* sdk, double elapsed_seconds, mental_readiness_result_t* out);
 int theia_sdk_get_cog_load_prediction_history(const theia_sdk_t* sdk, const cog_load_result_t** out, size_t* out_count);
@@ -492,17 +523,19 @@ int theia_sdk_process_refining_data(theia_sdk_t* sdk, ground_truth_point_t* grou
 int theia_sdk_save_refined_model(const theia_sdk_t* sdk, const char* path);
 int theia_sdk_load_refined_model(theia_sdk_t* sdk, const char* path);
 int theia_sdk_reset_to_base_model(theia_sdk_t* sdk);
-int theia_sdk_set_alert_rules(theia_sdk_t* sdk, const char* rules_json);
-int theia_sdk_set_alert_callback(theia_sdk_t* sdk, theia_alert_callback_t callback, void* callback_user_data);
-int theia_sdk_list_alert_rules(const theia_sdk_t* sdk, const alert_rule_info_t** out, size_t* out_count);
-alert_rules_status_t theia_sdk_get_alert_rules_status(const theia_sdk_t* sdk);
-int theia_sdk_set_alert_subject(theia_sdk_t* sdk, const char* subject);
-int theia_sdk_enable_alert_sync(theia_sdk_t* sdk, const char* api_base_url, int interval_seconds, int report_firings);
-int theia_sdk_disable_alert_sync(theia_sdk_t* sdk);
-int theia_sdk_refresh_alert_rules(theia_sdk_t* sdk);
+int theia_sdk_list_rules(const theia_sdk_t* sdk, const rule_info_t** out, size_t* out_count);
+rules_status_t theia_sdk_get_rules_status(const theia_sdk_t* sdk);
+const char* theia_sdk_get_rules_json(const theia_sdk_t* sdk);
+int theia_sdk_set_subject(theia_sdk_t* sdk, const char* subject);
+int theia_sdk_set_default_group_ids(theia_sdk_t* sdk, const char* group_ids);
+int theia_sdk_stop_device_link(theia_sdk_t* sdk);
+int theia_sdk_set_device_api(theia_sdk_t* sdk, const char* url, const char* const* header_names, const char* const* header_values, size_t header_count, const char* tenant_id);
+int theia_sdk_set_environment_id(theia_sdk_t* sdk, const char* environment_id);
+const char* theia_sdk_get_environment_id(const theia_sdk_t* sdk);
 int theia_sdk_set_lease_token(theia_sdk_t* sdk, const char* lease_token);
 int theia_sdk_renew_lease(theia_sdk_t* sdk);
 lease_info_t theia_sdk_get_lease_info(const theia_sdk_t* sdk);
+const char* theia_sdk_get_lease_token(const theia_sdk_t* sdk);
 const char* theia_machine_device_identifier(void);
 const char* theia_sdk_get_tobii_license(const theia_sdk_t* sdk, const char* platform);
 const char* theia_sdk_get_device_name(const theia_sdk_t* sdk);
@@ -514,6 +547,7 @@ uint64_t theia_sdk_subscribe_cog_load_transition_ace(theia_sdk_t* sdk, const the
 uint64_t theia_sdk_subscribe_fatigue_transition_ace(theia_sdk_t* sdk, const theia_fatigue_transition_ace_handler_t* handlers, size_t handlers_count, subscription_options_t options);
 uint64_t theia_sdk_subscribe_attention_transition_ace(theia_sdk_t* sdk, const theia_attention_transition_ace_handler_t* handlers, size_t handlers_count, subscription_options_t options);
 uint64_t theia_sdk_subscribe_mental_readiness_transition_ace(theia_sdk_t* sdk, const theia_mental_readiness_transition_ace_handler_t* handlers, size_t handlers_count, subscription_options_t options);
+uint64_t theia_sdk_subscribe_intervention_events(theia_sdk_t* sdk, const theia_intervention_handler_t* handlers, size_t handlers_count, subscription_options_t options);
 int theia_sdk_unsubscribe(theia_sdk_t* sdk, uint64_t subscription_id);
 
 #ifdef __cplusplus

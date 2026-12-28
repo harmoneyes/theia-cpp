@@ -270,27 +270,18 @@ inline void check_succeeded(int rc, const char* context)
     return out;
 }
 
-[[nodiscard]] inline AlertEvent to_alert_event(const ::alert_event_t& c)
+[[nodiscard]] inline InterventionEvent to_intervention_event(const ::intervention_event_t& c)
 {
-    AlertEvent e;
-    e.firing_id           = copy_borrowed(c.firing_id);
-    e.rule_id             = copy_borrowed(c.rule_id);
-    e.rule_name           = copy_borrowed(c.rule_name);
-    e.input               = copy_borrowed(c.input);
-    e.level               = c.level;
-    e.previous_level      = c.previous_level;
-    e.trigger             = copy_borrowed(c.trigger);
-    e.sustained_sec       = c.sustained_sec;
-    e.level_share_percent = c.level_share_percent;
-    e.message             = copy_borrowed(c.message);
-    e.timestamp_ns        = c.timestamp_ns;
-    e.fired_at_unix_ms    = c.fired_at_unix_ms;
+    InterventionEvent e;
+    e.intervention_id = copy_borrowed(c.intervention_id);
+    e.prompt          = copy_borrowed(c.prompt);
+    e.is_test         = c.is_test != 0;
     return e;
 }
 
-[[nodiscard]] inline AlertRuleInfo to_alert_rule_info(const ::alert_rule_info_t& c)
+[[nodiscard]] inline RuleInfo to_rule_info(const ::rule_info_t& c)
 {
-    AlertRuleInfo r;
+    RuleInfo r;
     r.id                     = copy_borrowed(c.id);
     r.name                   = copy_borrowed(c.name);
     r.summary                = copy_borrowed(c.summary);
@@ -309,9 +300,9 @@ inline void check_succeeded(int rc, const char* context)
     return r;
 }
 
-[[nodiscard]] inline AlertRulesStatus to_alert_rules_status(const ::alert_rules_status_t& c)
+[[nodiscard]] inline RulesStatus to_rules_status(const ::rules_status_t& c)
 {
-    AlertRulesStatus s;
+    RulesStatus s;
     s.source                     = copy_borrowed(c.source);
     s.rule_count                 = c.rule_count;
     s.skipped_rule_count         = c.skipped_rule_count;
@@ -327,9 +318,6 @@ inline void check_succeeded(int rc, const char* context)
     s.last_sync_attempt_unix_ms  = c.last_sync_attempt_unix_ms;
     s.last_sync_success_unix_ms  = c.last_sync_success_unix_ms;
     s.sync_error                 = copy_borrowed(c.sync_error);
-    s.pending_firings            = c.pending_firings;
-    s.last_firing_upload_unix_ms = c.last_firing_upload_unix_ms;
-    s.firing_upload_error        = copy_borrowed(c.firing_upload_error);
     return s;
 }
 
@@ -345,6 +333,7 @@ inline void check_succeeded(int rc, const char* context)
     r.prob_low     = c.prob_low;
     r.level_duration_sec = c.level_duration_sec;
     r.level_label  = copy_borrowed(c.level_label);
+    r.user_present = c.user_present != 0;
     return r;
 }
 
@@ -360,6 +349,7 @@ inline void check_succeeded(int rc, const char* context)
     if (c.ttt_minutes >= 0) { r.ttt_minutes = c.ttt_minutes; }
     r.level_duration_sec = c.level_duration_sec;
     r.level_label  = copy_borrowed(c.level_label);
+    r.user_present = c.user_present != 0;
     return r;
 }
 
@@ -389,6 +379,8 @@ inline void check_succeeded(int rc, const char* context)
     r.total_observations = c.total_observations;
     r.level_duration_sec = c.level_duration_sec;
     r.level_label        = copy_borrowed(c.level_label);
+    r.timestamp_ns       = c.timestamp_ns;
+    r.user_present = c.user_present != 0;
     return r;
 }
 
@@ -557,9 +549,6 @@ namespace harmoneyes::theia {
 /// move of the owning TheiaSDK.
 struct TheiaSDK::State {
     Options        options;
-    /// Shared so that a delivery holds its own reference: replacing the
-    /// callback from inside it then cannot destroy the call under way.
-    std::shared_ptr<const AlertCallback> alert_callback;
     ::theia_sdk_t* handle = nullptr;
 
     bool session_open      = false;
@@ -784,15 +773,6 @@ struct TheiaSDK::State {
         if (self == nullptr || !self->options.on_eye_strain) { return; }
         try { self->options.on_eye_strain(detail::to_eye_strain(result)); } catch (...) {}
     }
-
-    static void on_alert(::alert_event_t event, void* user_data) noexcept
-    {
-        auto* self = static_cast<State*>(user_data);
-        if (self == nullptr) { return; }
-        const std::shared_ptr<const AlertCallback> callback = self->alert_callback;
-        if (!callback) { return; }
-        try { (*callback)(detail::to_alert_event(event)); } catch (...) {}
-    }
 };
 
 inline TheiaSDK::TheiaSDK(Device device)
@@ -824,6 +804,14 @@ inline TheiaSDK::TheiaSDK(Options options)
     if (!o.lease_expected_device_id.empty()) { c.lease_expected_device_id = o.lease_expected_device_id.c_str(); }
     if (!o.lease_expected_tenant_id.empty()) { c.lease_expected_tenant_id = o.lease_expected_tenant_id.c_str(); }
     if (!o.model_cache_dir.empty())          { c.model_cache_dir = o.model_cache_dir.c_str(); }
+    if (!o.environment_id.empty())           { c.environment_id = o.environment_id.c_str(); }
+    if (!o.subject.empty())                  { c.subject = o.subject.c_str(); }
+    // Borrowed by c until theia_sdk_create below returns.
+    const std::string default_group_ids = detail::join_lines(o.default_group_ids);
+    if (!default_group_ids.empty())          { c.default_group_ids = default_group_ids.c_str(); }
+    c.enable_theia_server_sync = o.enable_theia_server_sync ? 1 : 0;
+    c.theia_server_sync_interval_seconds = o.theia_server_sync_interval_seconds;
+    c.theia_server_sync_spool_max_bytes = o.theia_server_sync_spool_max_bytes;
 
     // Left empty, the library reads $THEIA_LEASE_FILE, $THEIA_API_KEY_ID and
     // $THEIA_API_KEY_SECRET itself.
@@ -872,10 +860,15 @@ inline TheiaSDK::TheiaSDK(Options options)
         c.eye_strain_callback           = &State::on_eye_strain;
         c.eye_strain_callback_user_data = state_.get();
     }
+    if (!o.session_timezone.empty()) { c.session_timezone = o.session_timezone.c_str(); }
+    if (!o.refined_model_id.empty()) { c.refined_model_id = o.refined_model_id.c_str(); }
 
     // output_dir stays null: the SDK writes no session data to disk.
 
     state_->handle = detail::check_handle(::theia_sdk_create(c), "TheiaSDK");
+    if (!o.device_api_url.empty()) {
+        set_device_api(o.device_api_url, o.device_api_headers, o.device_api_tenant_id);
+    }
 }
 
 inline ::theia_sdk_t* TheiaSDK::handle() const
@@ -1267,6 +1260,16 @@ inline std::uint64_t TheiaSDK::subscribe_mental_readiness_transition(
         "subscribe_mental_readiness_transition");
 }
 
+inline std::uint64_t TheiaSDK::subscribe_intervention_events(
+    std::vector<std::function<void(const InterventionEvent&)>> callbacks,
+    const SubscriptionOptions& options)
+{
+    (void)handle();
+    return state_->subscribe<InterventionEvent, ::intervention_event_t, &detail::to_intervention_event>(
+        &::theia_sdk_subscribe_intervention_events, std::move(callbacks), options,
+        "subscribe_intervention_events");
+}
+
 inline bool TheiaSDK::unsubscribe(std::uint64_t subscription_id)
 {
     ::theia_sdk_t* h = handle();
@@ -1354,68 +1357,69 @@ inline void TheiaSDK::reset_to_base_model()
     detail::check_succeeded(::theia_sdk_reset_to_base_model(handle()), "reset_to_base_model");
 }
 
-inline void TheiaSDK::set_alert_rules(const std::string& rules_json)
+inline std::vector<RuleInfo> TheiaSDK::list_rules() const
 {
-    detail::check(::theia_sdk_set_alert_rules(handle(), rules_json.c_str()), "set_alert_rules");
-}
-
-inline void TheiaSDK::set_alert_callback(AlertCallback callback)
-{
-    ::theia_sdk_t* h = handle();
-
-    // Unregister first: the library waits out any delivery already under way,
-    // so nothing is reading alert_callback while it is replaced. Called from
-    // inside the callback, the library skips that wait; that delivery holds
-    // its own reference to the callback it is running, which therefore lives
-    // until it returns.
-    detail::check(::theia_sdk_set_alert_callback(h, nullptr, nullptr), "set_alert_callback");
-
-    state_->alert_callback =
-        callback ? std::make_shared<const AlertCallback>(std::move(callback)) : nullptr;
-    if (state_->alert_callback) {
-        detail::check(::theia_sdk_set_alert_callback(h, &State::on_alert, state_.get()),
-                      "set_alert_callback");
-    }
-}
-
-inline std::vector<AlertRuleInfo> TheiaSDK::list_alert_rules() const
-{
-    const ::alert_rule_info_t* rules = nullptr;
+    const ::rule_info_t* rules = nullptr;
     std::size_t                count = 0;
-    detail::check(::theia_sdk_list_alert_rules(handle(), &rules, &count), "list_alert_rules");
+    detail::check(::theia_sdk_list_rules(handle(), &rules, &count), "list_rules");
 
-    std::vector<AlertRuleInfo> out;
+    std::vector<RuleInfo> out;
     out.reserve(count);
-    for (std::size_t i = 0; i < count; ++i) { out.push_back(detail::to_alert_rule_info(rules[i])); }
+    for (std::size_t i = 0; i < count; ++i) { out.push_back(detail::to_rule_info(rules[i])); }
     return out;
 }
 
-inline AlertRulesStatus TheiaSDK::alert_rules_status() const
+inline RulesStatus TheiaSDK::rules_status() const
 {
-    return detail::to_alert_rules_status(::theia_sdk_get_alert_rules_status(handle()));
+    return detail::to_rules_status(::theia_sdk_get_rules_status(handle()));
 }
 
-inline void TheiaSDK::set_alert_subject(const std::string& subject)
+inline void TheiaSDK::set_subject(const std::string& subject)
 {
-    detail::check(::theia_sdk_set_alert_subject(handle(), subject.c_str()), "set_alert_subject");
+    detail::check(::theia_sdk_set_subject(handle(), subject.c_str()), "set_subject");
 }
 
-inline void TheiaSDK::enable_alert_sync(const std::string& api_base_url, int interval_seconds,
-                                        bool report_firings)
+inline void TheiaSDK::set_default_group_ids(const std::vector<std::string>& group_ids)
 {
-    detail::check(::theia_sdk_enable_alert_sync(handle(), api_base_url.c_str(), interval_seconds,
-                                                report_firings ? 1 : 0),
-                  "enable_alert_sync");
+    const std::string lines = detail::join_lines(group_ids);
+    detail::check(::theia_sdk_set_default_group_ids(handle(), lines.c_str()), "set_default_group_ids");
 }
 
-inline void TheiaSDK::disable_alert_sync()
+inline void TheiaSDK::set_environment_id(const std::string& environment_id)
 {
-    detail::check(::theia_sdk_disable_alert_sync(handle()), "disable_alert_sync");
+    detail::check(::theia_sdk_set_environment_id(handle(), environment_id.c_str()), "set_environment_id");
 }
 
-inline void TheiaSDK::refresh_alert_rules()
+inline std::string TheiaSDK::environment_id() const
 {
-    detail::check(::theia_sdk_refresh_alert_rules(handle()), "refresh_alert_rules");
+    return detail::copy_borrowed(::theia_sdk_get_environment_id(handle()));
+}
+
+inline std::string TheiaSDK::rules_json() const
+{
+    return detail::copy_borrowed(::theia_sdk_get_rules_json(handle()));
+}
+
+inline void TheiaSDK::set_device_api(const std::string& url, const std::map<std::string, std::string>& headers,
+                                     const std::string& tenant_id)
+{
+    std::vector<const char*> names;
+    std::vector<const char*> values;
+    names.reserve(headers.size());
+    values.reserve(headers.size());
+    for (const auto& [name, value] : headers) {
+        names.push_back(name.c_str());
+        values.push_back(value.c_str());
+    }
+    if (::theia_sdk_set_device_api(handle(), url.c_str(), names.data(), values.data(), headers.size(),
+                                   tenant_id.c_str()) != 0) {
+        detail::throw_recorded_error("set_device_api");
+    }
+}
+
+inline void TheiaSDK::stop_device_link()
+{
+    detail::check(::theia_sdk_stop_device_link(handle()), "stop_device_link");
 }
 
 inline void TheiaSDK::set_lease_token(const std::string& lease_token)
@@ -1448,6 +1452,109 @@ inline LeaseInfo TheiaSDK::lease_info() const
     info.last_renewal_attempt_unix_ms = c.last_renewal_attempt_unix_ms;
     info.last_renewal_error           = detail::copy_borrowed(c.last_renewal_error);
     return info;
+}
+
+inline std::string TheiaSDK::lease_token() const
+{
+    return detail::copy_borrowed(::theia_sdk_get_lease_token(handle()));
+}
+
+inline std::string TheiaSDK::get_tobii_license(const std::string& platform) const
+{
+    const char* license = ::theia_sdk_get_tobii_license(handle(), platform.c_str());
+    if (license == nullptr) { detail::throw_recorded_error("get_tobii_license"); }
+    return std::string{license};
+}
+
+inline void TheiaSDK::start_eye_video()
+{
+    detail::check(::theia_sdk_start_eye_video(handle()), "start_eye_video");
+}
+
+inline void TheiaSDK::stop_eye_video()
+{
+    detail::check(::theia_sdk_stop_eye_video(handle()), "stop_eye_video");
+}
+
+inline bool TheiaSDK::is_eye_video_streaming() const
+{
+    return detail::check_bool(::theia_sdk_is_eye_video_streaming(handle()), "is_eye_video_streaming");
+}
+
+inline std::optional<VideoFrame> TheiaSDK::get_eye_video_frame() const
+{
+    ::video_frame_t c{};
+    if (!detail::check_optional(::theia_sdk_get_eye_video_frame(handle(), &c), "get_eye_video_frame")) {
+        return std::nullopt;
+    }
+    return detail::to_video_frame(c);
+}
+
+inline void TheiaSDK::set_tobii_g3_connection(const std::string& ip, int port, int rtsp_port)
+{
+    detail::check(::theia_sdk_set_tobii_g3_connection(handle(), ip.c_str(), port, rtsp_port),
+                  "set_tobii_g3_connection");
+}
+
+inline bool TheiaSDK::set_tobii_g3_gaze_frequency(int hz)
+{
+    return detail::check_bool(::theia_sdk_set_tobii_g3_gaze_frequency(handle(), hz), "set_tobii_g3_gaze_frequency");
+}
+
+inline bool TheiaSDK::calibrate_tobii_g3()
+{
+    return detail::check_bool(::theia_sdk_calibrate_tobii_g3(handle()), "calibrate_tobii_g3");
+}
+
+inline int TheiaSDK::batch_count() const
+{
+    return ::theia_sdk_batch_count(handle());
+}
+
+inline int TheiaSDK::analysis_timestamp() const
+{
+    return ::theia_sdk_analysis_timestamp(handle());
+}
+
+inline std::string TheiaSDK::device_name() const
+{
+    return detail::copy_borrowed(::theia_sdk_get_device_name(handle()));
+}
+
+inline void TheiaSDK::set_session_timezone(const std::string& timezone)
+{
+    detail::check(::theia_sdk_set_session_timezone(handle(), timezone.c_str()), "set_session_timezone");
+}
+
+inline std::string TheiaSDK::get_fatigue_state() const
+{
+    return detail::copy_borrowed(::theia_sdk_get_fatigue_state(handle()));
+}
+
+inline bool TheiaSDK::set_fatigue_state(const std::string& state_json)
+{
+    return detail::check_bool(::theia_sdk_set_fatigue_state(handle(), state_json.c_str()), "set_fatigue_state");
+}
+
+inline void TheiaSDK::set_refine_settings(float growth_rate, double lookback_seconds, float refine_eta)
+{
+    detail::check(::theia_sdk_set_refine_settings(handle(), growth_rate, lookback_seconds, refine_eta),
+                  "set_refine_settings");
+}
+
+inline RefinementInfo TheiaSDK::get_refinement_info() const
+{
+    const ::refinement_info_t c = ::theia_sdk_get_refinement_info(handle());
+    RefinementInfo r;
+    r.is_refined                = c.is_refined != 0;
+    r.refinement_count          = c.refinement_count;
+    r.total_training_samples    = c.total_training_samples;
+    r.base_model                = detail::copy_borrowed(c.base_model);
+    r.low_confidence_threshold  = c.low_confidence_threshold;
+    r.high_confidence_threshold = c.high_confidence_threshold;
+    r.consensus_window_size     = c.consensus_window_size;
+    r.consensus_threshold       = c.consensus_threshold;
+    return r;
 }
 
 }  // namespace harmoneyes::theia
